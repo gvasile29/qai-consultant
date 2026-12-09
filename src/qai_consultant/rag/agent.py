@@ -5,6 +5,7 @@ Connects to Mistral API (LLM) and Pinecone (knowledge base) and provides RAG que
 
 import os
 import re
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -20,6 +21,17 @@ from openai import OpenAI
 
 setup_logging()
 logger = get_logger(__name__)
+
+# Mistral's Free plan answers bursts with 429 "Rate limit exceeded" (code 1300).
+# Falling straight to the free OpenRouter models on the first 429 produced
+# degraded documents (weekly smoke failures, 2026-11/12), so wait and retry
+# Mistral first. One delay per retry; only 429s are retried.
+MISTRAL_RATE_LIMIT_RETRY_DELAYS = (5, 15)
+
+
+def _is_rate_limited(exc: Exception) -> bool:
+    # Structured status only: never match on the message, which embeds the response body.
+    return getattr(exc, "status_code", None) == 429
 
 # Mistral/OpenRouter often use raw <br> tags for multi-line markdown table cells
 # (GFM tables can't contain a literal newline). Neither Streamlit's st.markdown()
@@ -115,12 +127,7 @@ class LLMClient:
 
     def _chat_once(self, messages: list) -> str:
         try:
-            response = self._mistral.chat.complete(
-                model=MISTRAL_MODEL,
-                messages=messages,
-                max_tokens=LLM_NUM_PREDICT,
-                temperature=LLM_TEMPERATURE,
-            )
+            response = self._mistral_complete(messages)
             # Mistral SDK stubs type message/content as Optional/union to cover all
             # possible API responses; for a text chat completion it is a str.
             content = response.choices[0].message.content  # type: ignore[union-attr]
@@ -150,6 +157,45 @@ class LLMClient:
             raise QAIConnectionError(_EMPTY_RESPONSE_MESSAGE)
         return fallback_content
 
+    def _mistral_complete(self, messages: list):
+        for delay in (*MISTRAL_RATE_LIMIT_RETRY_DELAYS, None):
+            try:
+                return self._mistral.chat.complete(
+                    model=MISTRAL_MODEL,
+                    messages=messages,
+                    max_tokens=LLM_NUM_PREDICT,
+                    temperature=LLM_TEMPERATURE,
+                )
+            except Exception as e:
+                if delay is None or not _is_rate_limited(e):
+                    raise
+                logger.warning(f"Mistral rate-limited (429); retrying in {delay}s")
+                time.sleep(delay)
+
+    def _mistral_stream_chunks(self, messages: list):
+        # A 429 arrives before any chunk, so retrying is safe; once a chunk has
+        # been yielded the caller's no-restart rule applies and errors propagate.
+        for delay in (*MISTRAL_RATE_LIMIT_RETRY_DELAYS, None):
+            yielded = False
+            try:
+                stream = self._mistral.chat.stream(
+                    model=MISTRAL_MODEL,
+                    messages=messages,
+                    max_tokens=LLM_NUM_PREDICT,
+                    temperature=LLM_TEMPERATURE,
+                )
+                for event in stream:
+                    content = event.data.choices[0].delta.content
+                    if content:
+                        yielded = True
+                        yield content
+                return
+            except Exception as e:
+                if yielded or delay is None or not _is_rate_limited(e):
+                    raise
+                logger.warning(f"Mistral rate-limited (429); retrying in {delay}s")
+                time.sleep(delay)
+
     def _chat_stream(self, messages: list):
         # Fallback is only safe before the first chunk reaches the consumer:
         # OpenRouter restarts the document from scratch, so a mid-stream
@@ -157,17 +203,9 @@ class LLMClient:
         # and in the saved file. After the first chunk, surface the failure.
         yielded_any = False
         try:
-            stream = self._mistral.chat.stream(
-                model=MISTRAL_MODEL,
-                messages=messages,
-                max_tokens=LLM_NUM_PREDICT,
-                temperature=LLM_TEMPERATURE,
-            )
-            for event in stream:
-                content = event.data.choices[0].delta.content
-                if content:
-                    yielded_any = True
-                    yield content
+            for content in self._mistral_stream_chunks(messages):
+                yielded_any = True
+                yield content
             if yielded_any:
                 return
             logger.warning("Mistral streamed an empty response, falling back to OpenRouter")
