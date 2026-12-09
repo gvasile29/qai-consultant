@@ -309,8 +309,13 @@ def _objectives_scope_clarity(lower_text: str) -> tuple:
 
 # ── Dimension: entry_exit_criteria ─────────────────────────────────────────────
 
+# "Entry criteria", "Entry/Exit Criteria" and the common combined heading
+# "Entry and Exit Criteria" (or "Entry & Exit") all state entry criteria.
+_ENTRY_CRITERIA_RE = re.compile(r"\bentry\s*(?:criteria|(?:/|and|&)\s*exit\s+criteria)\b")
+
+
 def _entry_exit_criteria(text: str, lower_text: str) -> tuple:
-    has_entry = any(k in lower_text for k in ["entry criteria", "entry/exit criteria"])
+    has_entry = bool(_ENTRY_CRITERIA_RE.search(lower_text))
     has_exit = any(k in lower_text for k in ["exit criteria", "entry/exit criteria", "pass/fail criteria"])
     measurable = bool(_MEASURABLE_EXIT_RE.search(text))
 

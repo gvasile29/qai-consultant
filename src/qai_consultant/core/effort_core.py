@@ -274,10 +274,61 @@ def _warn_unrecognised_compliance(compliance_text: str, data: EstimationData) ->
                    + ". Recognised: ISO 26262/ASIL, A-SPICE, GDPR, PCI-DSS, HIPAA, SOC 2, PSD2, "
                      "ISO 27001, EU AI Act, NIS2, DORA.")
 
+# A denied item ("not GDPR relevant", "no external integrations", "exempt from
+# HIPAA", "HIPAA is not applicable") must not add its multiplier. Only the item
+# right after the negator (one or two words, past filler like "the"/"external")
+# is masked, so a negation elsewhere keeps what the clause affirms: "GDPR: data
+# must not leave the EU", "No sandbox for the external payment API",
+# "Can't mock the external KYC service".
+_NEG_ITEM = r"[\w/-]+(?:\s+(?!(?:or|nor|and|but)\b)[\w/-]+)?"
+_DENIED_ITEM_RE = re.compile(
+    r"(?:\b(?:no|not|none of|without|exempt from)\b|n't\b)"
+    r"(?:\s+(?:any|a|an|the|external|third-party|other|real|such))*"
+    r"\s+" + _NEG_ITEM + r"(?:\s+(?:or|nor)\s+" + _NEG_ITEM + r")*"
+)
+_NOT_APPLICABLE_ITEM_RE = re.compile(
+    _NEG_ITEM + r"\s*[:\-]?\s*(?:(?:is|are)\s+)?"
+    r"(?:not\s+(?:applicable|relevant|required|needed|in scope)\b|n/a\b|(?:does|do)\s*(?:not|n't)\s+apply\b)"
+)
+
+# "No existing automation" style answers. Matching a bare "no" anywhere also
+# fired on "85% coverage, no manual regression left" (+20% greenfield for a
+# mature suite). Strong signals always mean greenfield; weak ones ("no UI tests",
+# "only manual") only when the answer names no tool, suite or CI run.
+_NO_AUTOMATION_STRONG_RE = re.compile(
+    r"\bgreenfield\b"
+    r"|^\s*(?:none|nothing|nil)\b"
+    r"|^\s*(?:no|not yet)\s*(?:[,.:;!\-]|$)"
+    r"|\bno\s+(?:existing\s+|real\s+|test\s+)?automat"
+    r"|\b(?:nothing|none)\b[^,;.]{0,20}\bautomat"
+    r"|\bnot\s+(?:yet\s+)?automated\b"
+)
+_NO_AUTOMATION_WEAK_RE = re.compile(
+    r"\bno\s+(?:(?!manual\b|flaky\b|failing\b|broken\b)[\w-]+\s+){0,3}tests?\b"
+    r"|\b(?:all|only|fully|everything is)\s+manual\b|\bmanual\s+only\b|\b100%\s+manual\b"
+)
+_AUTOMATION_PRESENT_RE = re.compile(
+    r"\b(?:playwright|cypress|selenium|webdriver|appium|junit|testng|pytest|jest|mocha|vitest|"
+    r"robot framework|postman|newman|k6|jmeter|gatling|canoe|suite|coverage|in ci|unit tests?)\b"
+)
+
+
+def _affirmed_text(text: str) -> str:
+    """`text` (lowercase) with denied items masked out."""
+    text = _NOT_APPLICABLE_ITEM_RE.sub(" _ ", text)
+    return _DENIED_ITEM_RE.sub(" _ ", text)
+
+
+def _no_automation(automation: str) -> bool:
+    if _NO_AUTOMATION_STRONG_RE.search(automation):
+        return True
+    return bool(_NO_AUTOMATION_WEAK_RE.search(automation)) and not _AUTOMATION_PRESENT_RE.search(automation)
+
+
 def apply_multipliers(context: ProjectContext, data: EstimationData) -> None:
-    compliance = (context.compliance_requirements or "").lower()
+    compliance = _affirmed_text((context.compliance_requirements or "").lower())
     automation = (context.existing_automation or "").lower()
-    risks = (context.known_risks or "").lower()
+    risks = _affirmed_text((context.known_risks or "").lower())
     stack = (context.tech_stack or "").lower()
 
     total_add = 0.0
@@ -326,7 +377,7 @@ def apply_multipliers(context: ProjectContext, data: EstimationData) -> None:
     # Automation multipliers
     # Whole-word match: a bare substring "no" fired on "CANoe" and charged +20%
     # "greenfield setup" to a project that lists CANoe test automation.
-    no_automation = bool(re.search(r"\b(?:no|nothing|none|not yet|greenfield)\b", automation))
+    no_automation = _no_automation(automation)
     if no_automation:
         data.multipliers.append(("No existing automation — greenfield setup needed", 20))
         total_add += 20

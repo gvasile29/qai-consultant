@@ -401,13 +401,16 @@ def analyze(
         if n >= min_runs_for_verdict and p == 0:
             ever_failing.append({"test": identity, "runs": n})
 
-        durations = [r.duration_s for r in recs]
-        mean_s = sum(durations) / len(durations) if durations else 0.0
-        slowest.append({
-            "test": identity,
-            "mean_s": round(mean_s, 4),
-            "max_s": round(max(durations), 4) if durations else 0.0,
-        })
+        # A skipped execution did not run: its 0s (or framework overhead) time
+        # must not pull the mean down. A test skipped in every run has no
+        # duration at all and is left out of `slowest`.
+        durations = [r.duration_s for r in recs if r.status != "skipped"]
+        if durations:
+            slowest.append({
+                "test": identity,
+                "mean_s": round(sum(durations) / len(durations), 4),
+                "max_s": round(max(durations), 4),
+            })
 
     skipped.sort(key=lambda e: (-e["skipped"], e["test"]))
     slowest.sort(key=_slowest_sort_key, reverse=True)

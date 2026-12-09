@@ -429,13 +429,45 @@ def _looks_like_qa_description(text: str) -> bool:
     return len(hit) >= 3
 
 
+# Negation for the AI Act checks. A plain substring test scored "there is no
+# human oversight" and "robustness has never been evaluated" as evidence, so a
+# description listing only gaps passed Articles 9-15. The look-back stops at the
+# sentence start or a ", but"/", and we" turn ("no test plan yet, but we keep an
+# audit log"); a plain comma does not stop it, so "no human oversight, logging or
+# robustness testing" stays negated. The look-ahead only takes a negated verb
+# attached to the keyword ("training data is not versioned", "training data
+# quality has not been checked"), not a later clause ("logging is on and we do
+# not drop events").
+_AI_ACT_NEGATORS = _NEGATORS + (" lack ", " lacks ", "lacking ", "cannot ", "absence of")
+# "no model is deployed without human oversight" affirms the practice.
+_DOUBLE_NEGATIVE_RE = re.compile(r"\b(?:no|never|nothing|nobody)\b.*\bwithout\s+(?:\w+\s+)?$")
+_AI_ACT_CLAUSE_START_RE = re.compile(r"[.!?;\n]|,\s*(?:and\s+|while\s+)?(?:but|we|while)\b|\bbut\b")
+_NEGATED_AFTER_KEYWORD_RE = re.compile(
+    r"(?:\s+[\w-]+)?\s+(?:(?:is|are|was|were|has|have|had)\s+(?:been\s+)?(?:not|never)\b"
+    r"|(?:isn't|aren't|wasn't|weren't|hasn't|haven't|hadn't)\b)"
+)
+
+
+def _ai_act_evidence(lower_text: str, keyword: str) -> bool:
+    """True if `keyword` occurs at least once without a negation in its clause."""
+    for match in re.finditer(re.escape(keyword), lower_text):
+        before = lower_text[max(0, match.start() - _NEGATION_WINDOW_CHARS):match.start()]
+        before = _AI_ACT_CLAUSE_START_RE.split(before)[-1]
+        if any(neg in " " + before for neg in _AI_ACT_NEGATORS) and not _DOUBLE_NEGATIVE_RE.search(before):
+            continue
+        if _NEGATED_AFTER_KEYWORD_RE.match(lower_text, match.end()):
+            continue
+        return True
+    return False
+
+
 def _score_ai_act(lower_text: str) -> tuple:
     """Returns (dimension_scores: dict, findings: list[MaturityFinding]).
     Only called when _is_ai_act_relevant() is True."""
     scores = {}
     findings = []
     for dimension_key, severity, keywords, citation_query in _AI_ACT_CHECKS:
-        present = any(k in lower_text for k in keywords)
+        present = any(_ai_act_evidence(lower_text, k) for k in keywords)
         scores[dimension_key] = 100 if present else 0
         if not present:
             article_ref = citation_query.split("EU AI Act ")[1]  # e.g. "Article 9 risk management system"
