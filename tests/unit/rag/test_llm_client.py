@@ -413,3 +413,56 @@ if __name__ == "__main__":
     print(f"\nResults: {passed} passed, {failed} failed")
     import sys as _sys
     _sys.exit(0 if failed == 0 else 1)
+
+
+# ── Mistral 429 retry ───────────────────────────────────────────────────────────
+
+class _RateLimited(Exception):
+    status_code = 429
+
+
+def test_mistral_429_is_retried_before_falling_back():
+    """A transient 429 retries Mistral (after a wait) instead of dropping to OpenRouter."""
+    client = _make_client()
+    with patch.object(client._mistral, "chat") as mc, \
+         patch.object(client._openrouter.chat.completions, "create") as mock_or, \
+         patch("qai_consultant.rag.agent.time.sleep") as sleep:
+        mc.complete.side_effect = [_RateLimited("Status 429"), _make_mistral_response("ok")]
+        assert client._chat_once([{"role": "user", "content": "x"}]) == "ok"
+    assert mc.complete.call_count == 2
+    sleep.assert_called_once_with(5)
+    mock_or.assert_not_called()
+
+
+def test_mistral_persistent_429_falls_back_after_retries():
+    client = _make_client()
+    with patch.object(client._mistral, "chat") as mc, \
+         patch.object(client._openrouter.chat.completions, "create") as mock_or, \
+         patch("qai_consultant.rag.agent.time.sleep"):
+        mc.complete.side_effect = _RateLimited("Status 429")
+        mock_or.return_value = _make_openrouter_response("fallback")
+        assert client._chat_once([{"role": "user", "content": "x"}]) == "fallback"
+    assert mc.complete.call_count == 3
+
+
+def test_non_429_error_is_not_retried():
+    client = _make_client()
+    with patch.object(client._mistral, "chat") as mc, \
+         patch.object(client._openrouter.chat.completions, "create") as mock_or, \
+         patch("qai_consultant.rag.agent.time.sleep") as sleep:
+        mc.complete.side_effect = Exception("boom")
+        mock_or.return_value = _make_openrouter_response("fallback")
+        client._chat_once([{"role": "user", "content": "x"}])
+    assert mc.complete.call_count == 1
+    sleep.assert_not_called()
+
+
+def test_streaming_429_before_first_chunk_is_retried():
+    client = _make_client()
+    with patch.object(client._mistral, "chat") as mc, \
+         patch.object(client._openrouter.chat.completions, "create") as mock_or, \
+         patch("qai_consultant.rag.agent.time.sleep"):
+        mc.stream.side_effect = [_RateLimited("Status 429"), _make_mistral_stream_events(["a", "b"])]
+        assert "".join(client._chat_stream([{"role": "user", "content": "x"}])) == "ab"
+    assert mc.stream.call_count == 2
+    mock_or.assert_not_called()
