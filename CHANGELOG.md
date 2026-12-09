@@ -3,6 +3,21 @@
 All notable changes to QAI Consultant are documented in this file, in
 end-user terms. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [3.10.0] - 2026-12-09
+
+### Fixed
+- `assess_qa_maturity`: the EU AI Act readiness checks no longer count a denied practice as evidence. A description saying "there is no human oversight" or "training data is not versioned" scored those articles as met; it now scores them as gaps, while "no model ships without human oversight" still counts.
+- `estimate_qa_effort`: answers that deny an item no longer add its multiplier. "Not GDPR relevant" added +10%, "no external integrations" +12%, and a mature suite described as "no manual regression left" +20% greenfield setup. Items the answer affirms ("GDPR: data must not leave the EU") still count.
+- `review_qa_document`: an "Entry and Exit Criteria" heading now counts as entry criteria.
+- `analyze_test_results`: skipped runs no longer pull a test's average duration toward zero; a test skipped in every run is left out of the slowest list.
+- Generated documents: a transient Mistral rate limit is now retried before the app falls back to the free OpenRouter models, which produced weaker Test Plans.
+- The hosted app broke after a clean install picked up an incompatible `mistralai` release; every runtime dependency is now pinned.
+- The Strategy and Test Plan only reference risk IDs from the Risk Register: extra risks the model invents are relabelled `ADD-nn` instead of passing as register entries.
+
+### Changed
+- The Streamlit app has a new Mission Control design: a landing page with the four documents and three modes, the Ocean palette in dark and light themes, Archivo headings, a Home button, and the EU AI Act notice shown in the page on every screen instead of only in the sidebar.
+- Generated documents are checked against the same review rubric as `review_qa_document` and for consistency with each other (risk IDs, ratings, effort totals) before they count as good.
+
 ## [3.9.3] - 2026-10-23
 
 Fixes from an end-user test of the published MCP server. (3.9.2 was an app-only release and was not published to PyPI.)
