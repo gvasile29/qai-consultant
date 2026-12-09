@@ -30,7 +30,8 @@ MISTRAL_RATE_LIMIT_RETRY_DELAYS = (5, 15)
 
 
 def _is_rate_limited(exc: Exception) -> bool:
-    return getattr(exc, "status_code", None) == 429 or "Status 429" in str(exc)
+    # Structured status only: never match on the message, which embeds the response body.
+    return getattr(exc, "status_code", None) == 429
 
 # Mistral/OpenRouter often use raw <br> tags for multi-line markdown table cells
 # (GFM tables can't contain a literal newline). Neither Streamlit's st.markdown()

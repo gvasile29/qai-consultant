@@ -427,7 +427,7 @@ def test_mistral_429_is_retried_before_falling_back():
     with patch.object(client._mistral, "chat") as mc, \
          patch.object(client._openrouter.chat.completions, "create") as mock_or, \
          patch("qai_consultant.rag.agent.time.sleep") as sleep:
-        mc.complete.side_effect = [_RateLimited("Status 429"), _make_mistral_response("ok")]
+        mc.complete.side_effect = [_RateLimited("rate limited"), _make_mistral_response("ok")]
         assert client._chat_once([{"role": "user", "content": "x"}]) == "ok"
     assert mc.complete.call_count == 2
     sleep.assert_called_once_with(5)
@@ -439,7 +439,7 @@ def test_mistral_persistent_429_falls_back_after_retries():
     with patch.object(client._mistral, "chat") as mc, \
          patch.object(client._openrouter.chat.completions, "create") as mock_or, \
          patch("qai_consultant.rag.agent.time.sleep"):
-        mc.complete.side_effect = _RateLimited("Status 429")
+        mc.complete.side_effect = _RateLimited("rate limited")
         mock_or.return_value = _make_openrouter_response("fallback")
         assert client._chat_once([{"role": "user", "content": "x"}]) == "fallback"
     assert mc.complete.call_count == 3
@@ -462,7 +462,20 @@ def test_streaming_429_before_first_chunk_is_retried():
     with patch.object(client._mistral, "chat") as mc, \
          patch.object(client._openrouter.chat.completions, "create") as mock_or, \
          patch("qai_consultant.rag.agent.time.sleep"):
-        mc.stream.side_effect = [_RateLimited("Status 429"), _make_mistral_stream_events(["a", "b"])]
+        mc.stream.side_effect = [_RateLimited("rate limited"), _make_mistral_stream_events(["a", "b"])]
         assert "".join(client._chat_stream([{"role": "user", "content": "x"}])) == "ab"
     assert mc.stream.call_count == 2
     mock_or.assert_not_called()
+
+
+def test_429_text_in_message_without_status_is_not_retried():
+    """Only the structured status code counts; message text must not trigger a retry."""
+    client = _make_client()
+    with patch.object(client._mistral, "chat") as mc, \
+         patch.object(client._openrouter.chat.completions, "create") as mock_or, \
+         patch("qai_consultant.rag.agent.time.sleep") as sleep:
+        mc.complete.side_effect = Exception("API error occurred: Status 429 Body: x")
+        mock_or.return_value = _make_openrouter_response("fallback")
+        client._chat_once([{"role": "user", "content": "x"}])
+    assert mc.complete.call_count == 1
+    sleep.assert_not_called()
